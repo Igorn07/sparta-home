@@ -1,5 +1,5 @@
 // Спарта Home — Service Worker для повної офлайн-роботи на iPhone
-const CACHE_NAME = 'sparta-home-v1.1.0';
+const CACHE_NAME = 'sparta-home-v1.3.0';
 
 const ASSETS = [
   './',
@@ -10,9 +10,9 @@ const ASSETS = [
   './audio.js',
   './app.js',
   './manifest.webmanifest',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/apple-touch-icon.png'
+  './icon-192.png',
+  './icon-512.png',
+  './apple-touch-icon.png'
 ];
 
 self.addEventListener('install', event => {
