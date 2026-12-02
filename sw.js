@@ -1,5 +1,5 @@
 // Спарта Home — Service Worker для повної офлайн-роботи на iPhone
-const CACHE_NAME = 'sparta-home-v1.3.0';
+const CACHE_NAME = 'sparta-home-v1.4.0';
 
 const ASSETS = [
   './',
@@ -8,6 +8,7 @@ const ASSETS = [
   './data.js',
   './illustrations.js',
   './audio.js',
+  './photos.js',
   './app.js',
   './manifest.webmanifest',
   './icon-192.png',

@@ -540,6 +540,26 @@
         </div>
       </div>
 
+      <!-- Фото-прогрес (приватний локальний сейф) -->
+      <div class="card card--gold">
+        <div class="card-head">
+          <div>
+            <div class="row">
+              <span class="badge badge--gold" id="photo-count-badge">📷 … фото</span>
+              <span class="badge ${window.SpartaPhotos && window.SpartaPhotos.hasPin() ? 'badge--emerald' : 'badge--muted'}">
+                ${window.SpartaPhotos && window.SpartaPhotos.hasPin() ? '🔒 PIN увімкнено' : '🔓 Без PIN'}
+              </span>
+            </div>
+            <h3 class="card-title" style="margin-top:6px;">Фото-прогрес</h3>
+            <p class="card-sub">Зйомка з трафаретом пози, тінню минулого фото та порівнянням До/Після. Зберігається тільки на твоєму iPhone.</p>
+          </div>
+        </div>
+        <div class="row">
+          <button id="btn-open-photo-vault" class="btn btn--gold" style="flex:1.4;" type="button">📷 Відкрити фото-прогрес</button>
+          <button id="btn-quick-photo" class="btn btn--ghost" style="flex:1;" type="button">📸 Швидке фото</button>
+        </div>
+      </div>
+
       <!-- Календар -->
       <div class="card">
         <div class="between">
@@ -1478,6 +1498,25 @@
     if (openIcs) openIcs.onclick = showSettingsModal;
     const openSet2 = document.getElementById('btn-open-settings-2');
     if (openSet2) openSet2.onclick = showSettingsModal;
+
+    const photoCtx = () => {
+      const lw = state.bodyWeightLog.length ? state.bodyWeightLog[state.bodyWeightLog.length - 1] : null;
+      return { week: state.currentWeek, weightKg: lw ? lw.kg : null };
+    };
+    const openVaultBtn = document.getElementById('btn-open-photo-vault');
+    if (openVaultBtn && window.SpartaPhotos) {
+      openVaultBtn.onclick = () => window.SpartaPhotos.openVault(photoCtx);
+    }
+    const quickPhotoBtn = document.getElementById('btn-quick-photo');
+    if (quickPhotoBtn && window.SpartaPhotos) {
+      quickPhotoBtn.onclick = () => window.SpartaPhotos.openQuickCamera(photoCtx);
+    }
+    const badgeEl = document.getElementById('photo-count-badge');
+    if (badgeEl && window.SpartaPhotos) {
+      window.SpartaPhotos.getPhotoCount().then(cnt => {
+        badgeEl.textContent = `📷 ${cnt} фото`;
+      }).catch(() => {});
+    }
   }
 
   function bindStrengthEvents() {
@@ -1546,6 +1585,9 @@
   function init() {
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.onclick = () => {
+        if (activeTab === 'progress' && btn.dataset.tab !== 'progress' && window.SpartaPhotos && window.SpartaPhotos.hasPin()) {
+          window.SpartaPhotos.lock();
+        }
         activeTab = btn.dataset.tab;
         renderMain();
       };
