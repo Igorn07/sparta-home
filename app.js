@@ -5,6 +5,7 @@
   const ILLUS = window.SpartaIllustrations;
   const AUDIO = window.SpartaAudio;
 
+  const APP_VERSION = 'v1.5';
   const STORAGE_KEY = 'sparta_home_v1';
 
   const DEFAULT_STATE = {
@@ -14,6 +15,7 @@
     workoutHistory: [],
     exerciseRecords: {},
     bodyWeightLog: [],
+    inProgressStrength: {},
     settings: {
       soundEnabled: true,
       defaultRestSec: 90,
@@ -67,9 +69,20 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return structuredClone(DEFAULT_STATE);
       const parsed = JSON.parse(raw);
+      const today = dateKey();
+      const rawDrafts = parsed.inProgressStrength && typeof parsed.inProgressStrength === 'object'
+        ? parsed.inProgressStrength
+        : {};
+      const cleanDrafts = {};
+      Object.keys(rawDrafts).forEach(k => {
+        if (rawDrafts[k] && rawDrafts[k].date === today) {
+          cleanDrafts[k] = rawDrafts[k];
+        }
+      });
       return {
         ...structuredClone(DEFAULT_STATE),
         ...parsed,
+        inProgressStrength: cleanDrafts,
         settings: { ...DEFAULT_STATE.settings, ...(parsed.settings || {}) }
       };
     } catch (_) {
@@ -213,6 +226,15 @@
     if (sched.strengthId) {
       const sw = DATA.STRENGTH_WORKOUTS[sched.strengthId];
       const doneToday = isDoneOnDate(todayKey, 'strength', sw.id);
+      const draft = getTodayDraft(sw.id);
+      const draftProg = draft ? countDraftProgress(sw, draft) : null;
+      const statusBadge = draft
+        ? `<span class="badge badge--gold">⏳ В процесі · ${draftProg.doneExercises}/${draftProg.totalExercises} вправ (${draftProg.doneSets}/${draftProg.totalSets} підх.)</span>`
+        : (doneToday ? '<span class="badge badge--emerald">✓ Виконано</span>' : '');
+      const btnLabel = draft
+        ? '▶ Продовжити тренування'
+        : (doneToday ? 'Повторити тренування' : '▶ Почати силове тренування');
+
       strengthHtml = `
         <div class="card card--gold">
           <div class="card-head">
@@ -221,7 +243,7 @@
               <h2 class="card-title" style="margin-top:6px;">${esc(sw.title)}</h2>
               <p class="card-sub">${esc(sw.focus)}</p>
             </div>
-            ${doneToday ? '<span class="badge badge--emerald">✓ Виконано</span>' : ''}
+            ${statusBadge}
           </div>
           <div class="muted" style="margin-bottom:8px;">
             <b>Режим тижня ${wk.num}:</b> ${esc(wk.rule)}
@@ -239,7 +261,7 @@
             `).join('')}
           </div>
           <button class="btn btn--gold btn--full" data-start-strength="${sw.id}" type="button">
-            ${doneToday ? 'Повторити тренування' : '▶ Почати силове тренування'}
+            ${btnLabel}
           </button>
         </div>
       `;
@@ -417,7 +439,7 @@
               <div class="muted">${esc(d.note)}</div>
             </div>
             <div class="row">
-              ${sw ? `<button class="btn btn--gold btn--sm" data-start-strength="${sw.id}" type="button">Силове</button>` : ''}
+              ${sw ? `<button class="btn btn--gold btn--sm" data-start-strength="${sw.id}" type="button">${getTodayDraft(sw.id) ? 'Продовжити' : 'Силове'}</button>` : ''}
               ${ab ? `<button class="btn btn--crimson btn--sm" data-start-abs="${ab.id}" type="button">Прес ${ab.code}</button>` : ''}
             </div>
           </div>
@@ -643,34 +665,97 @@
     `;
   }
 
+  // --- Чернетка силового тренування (Пауза і продовження в той самий день) ---
+  function getDraftKey(workoutId) {
+    return `${dateKey()}_${workoutId}`;
+  }
+
+  function getTodayDraft(workoutId) {
+    const map = state.inProgressStrength || {};
+    const d = map[getDraftKey(workoutId)];
+    return d && d.date === dateKey() ? d : null;
+  }
+
+  function countDraftProgress(sw, draftOrSets) {
+    const setsMap = draftOrSets && draftOrSets.sets ? draftOrSets.sets : draftOrSets;
+    let doneSets = 0;
+    let totalSets = 0;
+    let doneExercises = 0;
+    sw.exercises.forEach(ex => {
+      const list = (setsMap && setsMap[ex.id]) || [];
+      totalSets += list.length || ex.sets;
+      const doneCount = list.filter(s => s.done).length;
+      doneSets += doneCount;
+      if (list.length > 0 && doneCount === list.length) {
+        doneExercises++;
+      }
+    });
+    return {
+      doneSets,
+      totalSets,
+      doneExercises,
+      totalExercises: sw.exercises.length
+    };
+  }
+
+  function saveStrengthDraft() {
+    if (!activeStrength) return;
+    const sw = activeStrength.workout;
+    const key = getDraftKey(sw.id);
+    if (!state.inProgressStrength) state.inProgressStrength = {};
+
+    const prog = countDraftProgress(sw, activeStrength.sets);
+    const anyWarmup = Object.values(activeStrength.warmupDone || {}).some(Boolean);
+    if (prog.doneSets > 0 || anyWarmup) {
+      state.inProgressStrength[key] = {
+        workoutId: sw.id,
+        date: dateKey(),
+        elapsedSec: activeStrength.elapsedSec,
+        warmupOpen: activeStrength.warmupOpen,
+        warmupDone: activeStrength.warmupDone,
+        sets: activeStrength.sets,
+        updatedAt: Date.now()
+      };
+    } else {
+      delete state.inProgressStrength[key];
+    }
+    saveState();
+  }
+
   // --- Силове тренування (Runner) ---
-  function startStrengthWorkout(workoutId) {
+  function startStrengthWorkout(workoutId, forceFresh = false) {
     AUDIO.unlock();
     AUDIO.acquireWakeLock();
     const sw = DATA.STRENGTH_WORKOUTS[workoutId];
     if (!sw) return;
 
+    const existingDraft = !forceFresh ? getTodayDraft(workoutId) : null;
     const exState = {};
     sw.exercises.forEach(ex => {
       const prev = state.exerciseRecords[ex.id];
+      const draftSets = existingDraft && existingDraft.sets && existingDraft.sets[ex.id];
       const sets = [];
       for (let i = 0; i < ex.sets; i++) {
+        const ds = draftSets && draftSets[i];
         const prevSet = prev && prev.sets && prev.sets[i];
         sets.push({
-          load: prevSet ? prevSet.load : ex.defaultLoad,
-          reps: prevSet ? prevSet.reps : ex.repRange[0],
-          done: false
+          load: ds ? ds.load : (prevSet ? prevSet.load : ex.defaultLoad),
+          reps: ds ? ds.reps : (prevSet ? prevSet.reps : ex.repRange[0]),
+          done: ds ? Boolean(ds.done) : false
         });
       }
       exState[ex.id] = sets;
     });
 
+    const baseElapsedSec = existingDraft ? (existingDraft.elapsedSec || 0) : 0;
+
     activeStrength = {
       workout: sw,
-      startedAt: Date.now(),
-      elapsedSec: 0,
-      warmupOpen: true,
-      warmupDone: {},
+      baseElapsedSec,
+      resumedAt: Date.now(),
+      elapsedSec: baseElapsedSec,
+      warmupOpen: existingDraft ? Boolean(existingDraft.warmupOpen) : true,
+      warmupDone: existingDraft && existingDraft.warmupDone ? { ...existingDraft.warmupDone } : {},
       sets: exState,
       expandedTech: {}
     };
@@ -678,7 +763,7 @@
     clearInterval(strengthInterval);
     strengthInterval = setInterval(() => {
       if (!activeStrength) return;
-      activeStrength.elapsedSec = Math.floor((Date.now() - activeStrength.startedAt) / 1000);
+      activeStrength.elapsedSec = activeStrength.baseElapsedSec + Math.floor((Date.now() - activeStrength.resumedAt) / 1000);
       const el = document.getElementById('strength-elapsed');
       if (el) el.textContent = formatSec(activeStrength.elapsedSec);
     }, 1000);
@@ -772,17 +857,18 @@
 
     screen.innerHTML = `
       <header class="runner-header">
-        <button class="btn btn--ghost btn--sm" id="btn-cancel-strength" type="button">✕ Вийти</button>
+        <button class="btn btn--ghost btn--sm" id="btn-pause-strength" type="button">⏸ Пауза</button>
         <div style="text-align:center;">
           <div style="font-weight:800; font-size:14px;">${esc(sw.shortTitle)}</div>
           <div id="strength-elapsed" style="font-size:12px; color:var(--gold); font-variant-numeric:tabular-nums;">${formatSec(activeStrength.elapsedSec)}</div>
         </div>
-        <button class="btn btn--emerald btn--sm" id="btn-finish-strength" type="button">Завершити</button>
+        <button class="btn btn--emerald btn--sm" id="btn-finish-strength" type="button">✓ Завершити</button>
       </header>
       <div class="runner-body">
         ${warmupHtml}
         ${exCardsHtml}
         <button class="btn btn--emerald btn--full" id="btn-finish-strength-bottom" type="button">✓ Завершити тренування</button>
+        <button class="btn btn--outline btn--full btn--sm" id="btn-reset-strength-draft" type="button" style="color:var(--muted);">↺ Скинути й почати заново</button>
       </div>
       <div id="rest-bar-slot"></div>
     `;
@@ -843,6 +929,9 @@
     renderRestBar();
     restInterval = setInterval(() => {
       restSecondsLeft--;
+      if (restSecondsLeft > 0 && restSecondsLeft <= 3) {
+        AUDIO.countdownBeep();
+      }
       if (restSecondsLeft <= 0) {
         clearInterval(restInterval);
         restSecondsLeft = 0;
@@ -876,6 +965,8 @@
 
     if (totalSetsDone === 0) {
       if (!confirm('Жодного підходу ще не відмічено. Вийти без збереження?')) return;
+      if (state.inProgressStrength) delete state.inProgressStrength[getDraftKey(sw.id)];
+      saveState();
       closeStrengthRunner();
       return;
     }
@@ -890,6 +981,9 @@
       durationSec: activeStrength.elapsedSec,
       exercises: savedEx
     });
+    if (state.inProgressStrength) {
+      delete state.inProgressStrength[getDraftKey(sw.id)];
+    }
     saveState();
     AUDIO.finishFanfare();
     const dur = formatSec(activeStrength.elapsedSec);
@@ -1170,9 +1264,11 @@
       closeIntervalRunner();
     };
     document.getElementById('btn-timer-mute').onclick = () => {
+      AUDIO.unlock();
       state.settings.soundEnabled = !state.settings.soundEnabled;
       saveState();
       updateHeader();
+      if (state.settings.soundEnabled) AUDIO.testBeep();
       const muteBtn = document.getElementById('btn-timer-mute');
       if (muteBtn) muteBtn.textContent = state.settings.soundEnabled ? '🔊' : '🔇';
     };
@@ -1295,6 +1391,16 @@
             </label>
           </div>
         </div>
+
+        <div class="card" style="background:var(--bg);">
+          <div class="between">
+            <div>
+              <strong>Версія додатку: ${APP_VERSION}</strong>
+              <div class="muted" style="font-size:12px;">Твої тренування, креатин і фото залишаються на місці при оновленні.</div>
+            </div>
+            <button id="btn-check-update" class="btn btn--ghost btn--sm" type="button">🔄 Оновити</button>
+          </div>
+        </div>
       </div>
     `);
 
@@ -1311,6 +1417,18 @@
     document.getElementById('btn-download-ics').onclick = downloadIcsFile;
     document.getElementById('btn-export-json').onclick = exportJsonBackup;
     document.getElementById('input-import-json').onchange = importJsonBackup;
+    const chkUpd = document.getElementById('btn-check-update');
+    if (chkUpd) {
+      chkUpd.onclick = async () => {
+        if ('serviceWorker' in navigator) {
+          try {
+            const reg = await navigator.serviceWorker.getRegistration();
+            if (reg) await reg.update();
+          } catch (_) {}
+        }
+        window.location.reload();
+      };
+    }
   }
 
   function downloadIcsFile() {
@@ -1520,11 +1638,31 @@
   }
 
   function bindStrengthEvents() {
-    document.getElementById('btn-cancel-strength').onclick = () => {
-      if (confirm('Вийти з тренування без збереження?')) closeStrengthRunner();
+    document.getElementById('btn-pause-strength').onclick = () => {
+      if (!activeStrength) return;
+      saveStrengthDraft();
+      const sw = activeStrength.workout;
+      const prog = countDraftProgress(sw, activeStrength.sets);
+      closeStrengthRunner();
+      renderMain();
+      if (prog.doneSets > 0) {
+        showToast(`Прогрес збережено (${prog.doneExercises}/${prog.totalExercises} вправ). Продовжиш пізніше сьогодні!`);
+      }
     };
     document.getElementById('btn-finish-strength').onclick = finishStrengthWorkout;
     document.getElementById('btn-finish-strength-bottom').onclick = finishStrengthWorkout;
+
+    const resetBtn = document.getElementById('btn-reset-strength-draft');
+    if (resetBtn) {
+      resetBtn.onclick = () => {
+        if (!activeStrength) return;
+        if (!confirm('Скинути поточний прогрес цього тренування і почати заново?')) return;
+        const id = activeStrength.workout.id;
+        if (state.inProgressStrength) delete state.inProgressStrength[getDraftKey(id)];
+        saveState();
+        startStrengthWorkout(id, true);
+      };
+    }
 
     const warmTog = document.querySelector('[data-toggle-warmup]');
     if (warmTog) {
@@ -1537,6 +1675,7 @@
     document.querySelectorAll('[data-warmup-id]').forEach(cb => {
       cb.onchange = () => {
         activeStrength.warmupDone[cb.dataset.warmupId] = cb.checked;
+        saveStrengthDraft();
       };
     });
 
@@ -1552,6 +1691,7 @@
       sel.onchange = () => {
         const [exId, idx] = sel.dataset.setLoad.split(':');
         activeStrength.sets[exId][Number(idx)].load = sel.value;
+        saveStrengthDraft();
       };
     });
 
@@ -1560,6 +1700,7 @@
         const [exId, idx, delta] = b.dataset.step.split(':');
         const setObj = activeStrength.sets[exId][Number(idx)];
         setObj.reps = Math.max(1, Math.min(100, setObj.reps + Number(delta)));
+        saveStrengthDraft();
         renderStrengthRunner();
       };
     });
@@ -1570,6 +1711,7 @@
         const [exId, idx] = b.dataset.toggleSet.split(':');
         const setObj = activeStrength.sets[exId][Number(idx)];
         setObj.done = !setObj.done;
+        saveStrengthDraft();
         if (setObj.done) {
           const ex = activeStrength.workout.exercises.find(e => e.id === exId);
           renderStrengthRunner();
@@ -1598,6 +1740,7 @@
       state.settings.soundEnabled = !state.settings.soundEnabled;
       saveState();
       updateHeader();
+      if (state.settings.soundEnabled) AUDIO.testBeep();
       showToast(state.settings.soundEnabled ? 'Звук увімкнено' : 'Звук вимкнено');
     };
 
@@ -1608,7 +1751,15 @@
     };
 
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      let swRefreshing = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (swRefreshing || activeStrength || activeTimer) return;
+        swRefreshing = true;
+        window.location.reload();
+      });
+      navigator.serviceWorker.register('./sw.js').then(reg => {
+        reg.update().catch(() => {});
+      }).catch(() => {});
     }
 
     renderMain();

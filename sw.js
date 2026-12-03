@@ -1,5 +1,5 @@
-// Спарта Home — Service Worker для повної офлайн-роботи на iPhone
-const CACHE_NAME = 'sparta-home-v1.4.0';
+// Спарта Home — Service Worker для повної офлайн-роботи й плавних оновлень на iPhone
+const CACHE_NAME = 'sparta-home-v1.5.0';
 
 const ASSETS = [
   './',
@@ -18,7 +18,9 @@ const ASSETS = [
 
 self.addEventListener('install', event => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then(cache =>
+      Promise.all(ASSETS.map(url => cache.add(new Request(url, { cache: 'reload' }))))
+    ).then(() => self.skipWaiting())
   );
 });
 
@@ -32,16 +34,36 @@ self.addEventListener('activate', event => {
 
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
-  event.respondWith(
-    caches.match(event.request).then(cached => {
-      if (cached) return cached;
-      return fetch(event.request).then(resp => {
-        if (resp && resp.status === 200 && resp.type === 'basic') {
+  const reqUrl = new URL(event.request.url);
+  if (reqUrl.origin !== self.location.origin) return;
+
+  const isCodeOrHtml = event.request.mode === 'navigate' ||
+    /\.(html|js|css|webmanifest)$/i.test(reqUrl.pathname) ||
+    reqUrl.pathname.endsWith('/');
+
+  if (isCodeOrHtml) {
+    event.respondWith(
+      fetch(event.request, { cache: 'no-cache' }).then(resp => {
+        if (resp && resp.status === 200) {
           const clone = resp.clone();
           caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
         }
         return resp;
-      }).catch(() => caches.match('./index.html'));
+      }).catch(() => caches.match(event.request).then(c => c || caches.match('./index.html')))
+    );
+    return;
+  }
+
+  event.respondWith(
+    caches.match(event.request).then(cached => {
+      if (cached) return cached;
+      return fetch(event.request).then(resp => {
+        if (resp && resp.status === 200) {
+          const clone = resp.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+        }
+        return resp;
+      });
     })
   );
 });
