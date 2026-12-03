@@ -5,7 +5,7 @@
   const ILLUS = window.SpartaIllustrations;
   const AUDIO = window.SpartaAudio;
 
-  const APP_VERSION = 'v1.5';
+  const APP_VERSION = 'v1.6';
   const STORAGE_KEY = 'sparta_home_v1';
 
   const DEFAULT_STATE = {
@@ -153,7 +153,7 @@
     const topRep = ex.repRange[1];
     const allHitTop = rec.sets.every(s => s.reps >= topRep);
     if (allHitTop) {
-      return `У минулому тренуванні ти закрив усі підходи по ${topRep}+. Час додати вагу, обтяжувач або резинку!`;
+      return `У минулому тренуванні ти закрив усі підходи по ${topRep}+. Час додати обтяжувачі (+0.5 / +2 кг) або сповільнити темп 4×1!`;
     }
     return null;
   }
@@ -249,16 +249,25 @@
             <b>Режим тижня ${wk.num}:</b> ${esc(wk.rule)}
           </div>
           <div class="mini-ex-list">
-            ${sw.exercises.map((ex, i) => `
+            ${sw.exercises.map((ex, i) => {
+              const dSets = draft && draft.sets && draft.sets[ex.id];
+              const dDone = dSets ? dSets.filter(s => s.done).length : 0;
+              const dTotal = dSets ? dSets.length : ex.sets;
+              const exStatus = draft
+                ? (dDone === dTotal ? '<span class="badge badge--emerald">✓</span>' : (dDone > 0 ? `<span class="badge badge--gold">${dDone}/${dTotal}</span>` : ''))
+                : '';
+              return `
               <div class="mini-ex-item">
                 ${ILLUS.getExerciseSvg(ex.svgId, 'sm')}
                 <div class="mini-ex-info">
                   <div class="mini-ex-name">${wk.useSupersets ? `${ex.supersetGroup}${i % 2 === 0 ? '1' : '2'} · ` : `${i + 1}. `}${esc(ex.name)}</div>
                   <div class="mini-ex-meta">${ex.sets} × ${ex.repRange[0]}–${ex.repRange[1]} · ${esc(ex.defaultLoad)}</div>
                 </div>
+                ${exStatus}
                 <button class="btn btn--ghost btn--sm" data-show-ex="${sw.id}:${ex.id}" type="button">?</button>
               </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
           <button class="btn btn--gold btn--full" data-start-strength="${sw.id}" type="button">
             ${btnLabel}
@@ -469,9 +478,9 @@
         <div class="muted">
           • <b>Турнік і бруси:</b> база для спини, грудей і рук<br>
           • <b>Гантелі 2×10 кг:</b> плечі, біцепс/трицепс, тяги та одноногі вправи<br>
-          • <b>Резинки:</b> піковий опір у жимах, присіданнях, румунській тязі та задніх дельтах<br>
-          • <b>Обтяжувачі:</b> додаткова вага на ноги/зап’ястя з 3-го тижня<br>
-          • <b>Мат і скакалка:</b> розігрів, усі 4 комплекси пресу та суботнє кардіо
+          • <b>Обтяжувачі (2×0.5 кг і 2×2 кг):</b> точний крок навантаження (+1 / +4 / +5 кг) на ноги й зап’ястя<br>
+          • <b>Мат:</b> жим гантелей, сідничний місток і всі 4 комплекси пресу<br>
+          • <b>Кистьовий еспандер для руки:</b> добивання передпліч та сили хвату для турніка
         </div>
       </div>
     `;
@@ -519,7 +528,7 @@
       { id: 'pullups', label: 'Підтягування (макс повт.)' },
       { id: 'dips_chest', label: 'Бруси на груди (макс повт.)' },
       { id: 'bulgarian_split', label: 'Болгарські присідання (макс повт.)' },
-      { id: 'floor_press_band', label: 'Жим на маті + рез. (макс повт.)' }
+      { id: 'floor_press_band', label: 'Жим гантелей на маті (макс повт.)' }
     ];
 
     const chartsHtml = tracked.map(t => {
@@ -857,7 +866,7 @@
 
     screen.innerHTML = `
       <header class="runner-header">
-        <button class="btn btn--ghost btn--sm" id="btn-pause-strength" type="button">⏸ Пауза</button>
+        <button class="btn btn--ghost btn--sm" id="btn-pause-strength" type="button">← Доробити пізніше</button>
         <div style="text-align:center;">
           <div style="font-weight:800; font-size:14px;">${esc(sw.shortTitle)}</div>
           <div id="strength-elapsed" style="font-size:12px; color:var(--gold); font-variant-numeric:tabular-nums;">${formatSec(activeStrength.elapsedSec)}</div>
@@ -867,7 +876,8 @@
       <div class="runner-body">
         ${warmupHtml}
         ${exCardsHtml}
-        <button class="btn btn--emerald btn--full" id="btn-finish-strength-bottom" type="button">✓ Завершити тренування</button>
+        <button class="btn btn--gold btn--full" id="btn-pause-strength-bottom" type="button">⏸ Зберегти й доробити пізніше</button>
+        <button class="btn btn--emerald btn--full" id="btn-finish-strength-bottom" type="button">✓ Завершити все тренування</button>
         <button class="btn btn--outline btn--full btn--sm" id="btn-reset-strength-draft" type="button" style="color:var(--muted);">↺ Скинути й почати заново</button>
       </div>
       <div id="rest-bar-slot"></div>
@@ -944,12 +954,23 @@
     }, 1000);
   }
 
-  function finishStrengthWorkout() {
+  function pauseAndExitStrength() {
+    if (!activeStrength) return;
+    saveStrengthDraft();
+    const sw = activeStrength.workout;
+    const prog = countDraftProgress(sw, activeStrength.sets);
+    closeStrengthRunner();
+    renderMain();
+    if (prog.doneSets > 0) {
+      showToast(`Прогрес збережено (${prog.doneExercises}/${prog.totalExercises} вправ). Повертайся пізніше сьогодні!`);
+    }
+  }
+
+  function commitFinishedStrengthWorkout() {
     if (!activeStrength) return;
     const sw = activeStrength.workout;
     const today = dateKey();
     const savedEx = {};
-    let totalSetsDone = 0;
 
     sw.exercises.forEach(ex => {
       const doneSets = activeStrength.sets[ex.id].filter(s => s.done);
@@ -959,17 +980,8 @@
           date: today,
           sets: savedEx[ex.id]
         };
-        totalSetsDone += doneSets.length;
       }
     });
-
-    if (totalSetsDone === 0) {
-      if (!confirm('Жодного підходу ще не відмічено. Вийти без збереження?')) return;
-      if (state.inProgressStrength) delete state.inProgressStrength[getDraftKey(sw.id)];
-      saveState();
-      closeStrengthRunner();
-      return;
-    }
 
     state.workoutHistory.push({
       id: `str_${Date.now()}`,
@@ -990,6 +1002,48 @@
     closeStrengthRunner();
     showToast(`Тренування «${sw.shortTitle}» збережено (${dur})!`);
     renderMain();
+  }
+
+  function finishStrengthWorkout() {
+    if (!activeStrength) return;
+    const sw = activeStrength.workout;
+    const prog = countDraftProgress(sw, activeStrength.sets);
+
+    if (prog.doneSets === 0) {
+      if (!confirm('Жодного підходу ще не відмічено. Вийти без збереження?')) return;
+      if (state.inProgressStrength) delete state.inProgressStrength[getDraftKey(sw.id)];
+      saveState();
+      closeStrengthRunner();
+      return;
+    }
+
+    if (prog.doneExercises < prog.totalExercises) {
+      openModal(`
+        <div class="between" style="margin-bottom:8px;">
+          <h3 class="card-title">Зроблено ${prog.doneExercises} з ${prog.totalExercises} вправ (${prog.doneSets}/${prog.totalSets} підх.)</h3>
+          <button class="btn btn--ghost btn--sm" id="btn-guard-close" type="button">✕</button>
+        </div>
+        <p class="muted" style="margin:0 0 14px;">Якщо плануєш доробити решту пізніше сьогодні — збережи прогрес, і всі галочки залишаться на місці.</p>
+        <div class="stack">
+          <button class="btn btn--gold btn--full" id="btn-guard-pause" type="button">⏸ Зберегти й доробити пізніше</button>
+          <button class="btn btn--emerald btn--full" id="btn-guard-finish" type="button">✓ Все одно завершити зараз</button>
+          <button class="btn btn--ghost btn--full" id="btn-guard-back" type="button">Повернутися до тренування</button>
+        </div>
+      `);
+      document.getElementById('btn-guard-close').onclick = closeModal;
+      document.getElementById('btn-guard-back').onclick = closeModal;
+      document.getElementById('btn-guard-pause').onclick = () => {
+        closeModal();
+        pauseAndExitStrength();
+      };
+      document.getElementById('btn-guard-finish').onclick = () => {
+        closeModal();
+        commitFinishedStrengthWorkout();
+      };
+      return;
+    }
+
+    commitFinishedStrengthWorkout();
   }
 
   function closeStrengthRunner() {
@@ -1638,17 +1692,9 @@
   }
 
   function bindStrengthEvents() {
-    document.getElementById('btn-pause-strength').onclick = () => {
-      if (!activeStrength) return;
-      saveStrengthDraft();
-      const sw = activeStrength.workout;
-      const prog = countDraftProgress(sw, activeStrength.sets);
-      closeStrengthRunner();
-      renderMain();
-      if (prog.doneSets > 0) {
-        showToast(`Прогрес збережено (${prog.doneExercises}/${prog.totalExercises} вправ). Продовжиш пізніше сьогодні!`);
-      }
-    };
+    document.getElementById('btn-pause-strength').onclick = pauseAndExitStrength;
+    const pauseBottom = document.getElementById('btn-pause-strength-bottom');
+    if (pauseBottom) pauseBottom.onclick = pauseAndExitStrength;
     document.getElementById('btn-finish-strength').onclick = finishStrengthWorkout;
     document.getElementById('btn-finish-strength-bottom').onclick = finishStrengthWorkout;
 
@@ -1749,6 +1795,15 @@
     document.getElementById('modal-overlay').onclick = e => {
       if (e.target.id === 'modal-overlay') closeModal();
     };
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && activeStrength) {
+        saveStrengthDraft();
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      if (activeStrength) saveStrengthDraft();
+    });
 
     if ('serviceWorker' in navigator) {
       let swRefreshing = false;
